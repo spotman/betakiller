@@ -14,9 +14,9 @@ abstract class AbstractMessage implements MessageInterface
 {
     private const CODENAME_REGEXP = '/[^a-z0-9-\/]/';
 
-    private ?string $subject;
+    private ?string $subject = null;
 
-    private ?string $actionUrl;
+    private ?string $actionUrl = null;
 
     /**
      * @param string $codename

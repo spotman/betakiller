@@ -5,13 +5,24 @@ declare(strict_types=1);
 use BetaKiller\Config\NotificationConfig;
 use BetaKiller\Helper\NotificationHelper;
 use BetaKiller\Model\RoleInterface;
+use BetaKiller\Notification\Message\DeveloperTestAcceptingMessage;
 use BetaKiller\Notification\Message\DeveloperTestBroadcastMessage;
 use BetaKiller\Notification\Message\DeveloperTestDirectMessage;
+use BetaKiller\Notification\Message\DeveloperTestFailingMessage;
+use BetaKiller\Notification\Message\DeveloperTestRejectingMessage;
+use BetaKiller\Notification\Transport\AcceptingTransport;
 use BetaKiller\Notification\Transport\EmailTransport;
+use BetaKiller\Notification\Transport\FailingTransport;
+use BetaKiller\Notification\Transport\RejectingTransport;
 
 return [
     NotificationConfig::ROOT_TRANSPORTS => [
         EmailTransport::getName(),
+
+        // Test transports are below
+        AcceptingTransport::getName(),
+        RejectingTransport::getName(),
+        FailingTransport::getName(),
     ],
 
     /**
@@ -53,6 +64,24 @@ return [
             NotificationConfig::FQCN      => DeveloperTestBroadcastMessage::class,
             NotificationConfig::GROUP     => NotificationHelper::TEST_NOTIFICATIONS_GROUP,
             NotificationConfig::TRANSPORT => EmailTransport::getName(),
+        ],
+
+        DeveloperTestAcceptingMessage::getCodename() => [
+            NotificationConfig::FQCN      => DeveloperTestAcceptingMessage::class,
+            NotificationConfig::GROUP     => NotificationHelper::TEST_NOTIFICATIONS_GROUP,
+            NotificationConfig::TRANSPORT => AcceptingTransport::getName(),
+        ],
+
+        DeveloperTestRejectingMessage::getCodename() => [
+            NotificationConfig::FQCN      => DeveloperTestRejectingMessage::class,
+            NotificationConfig::GROUP     => NotificationHelper::TEST_NOTIFICATIONS_GROUP,
+            NotificationConfig::TRANSPORT => RejectingTransport::getName(),
+        ],
+
+        DeveloperTestFailingMessage::getCodename() => [
+            NotificationConfig::FQCN      => DeveloperTestFailingMessage::class,
+            NotificationConfig::GROUP     => NotificationHelper::TEST_NOTIFICATIONS_GROUP,
+            NotificationConfig::TRANSPORT => FailingTransport::getName(),
         ],
     ],
 ];

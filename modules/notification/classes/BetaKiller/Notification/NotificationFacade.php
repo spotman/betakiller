@@ -5,7 +5,6 @@ namespace BetaKiller\Notification;
 use BetaKiller\Config\NotificationConfigInterface;
 use BetaKiller\Exception;
 use BetaKiller\Exception\DomainException;
-use BetaKiller\Helper\LoggerHelper;
 use BetaKiller\Model\NotificationFrequency;
 use BetaKiller\Model\NotificationFrequencyInterface;
 use BetaKiller\Model\NotificationGroupInterface;
@@ -26,7 +25,6 @@ use BetaKiller\Repository\UserRepositoryInterface;
 use Interop\Queue\Context;
 use Interop\Queue\Producer;
 use Interop\Queue\Queue;
-use Psr\Log\LoggerInterface;
 use Spotman\Acl\AclInterface;
 use Throwable;
 
@@ -85,8 +83,7 @@ final readonly class NotificationFacade
         private Context $queueContext,
         private MessageSerializer $serializer,
         private MessageActionUrlGeneratorInterface $actionUrlGenerator,
-        private AclInterface $acl,
-        private LoggerInterface $logger
+        private AclInterface $acl
     ) {
         $this->queueProducer = $this->queueContext->createProducer()->setTimeToLive(0); // Never expire
         $this->regularQueue  = $this->queueContext->createQueue(self::QUEUE_NAME_REGULAR);
@@ -164,50 +161,59 @@ final readonly class NotificationFacade
      * @param \BetaKiller\Notification\EnvelopeInterface $envelope
      *
      * @return bool
+     * @throws \BetaKiller\Notification\NotificationException
      * @throws \BetaKiller\Notification\TransportException
      * @throws \BetaKiller\Repository\RepositoryException
+     * @throws \Throwable
      */
     public function send(EnvelopeInterface $envelope): bool
     {
-        $target = $envelope->getTarget();
+        $target  = $envelope->getTarget();
         $message = $envelope->getMessage();
 
         $transport = $this->getMessageTransport($message);
 
         if (!$this->isTransportSupported($envelope, $transport)) {
+            // Message rejected
             return false;
         }
 
-        $log = NotificationLog::createFrom($message, $target, $transport);
-
-        try {
-            // Fill subject line if the transport needs it
-            if ($transport->isSubjectRequired()) {
-                $subj = $this->renderer->makeSubject($message, $target);
-                $message->setSubject($subj);
-                $log->setSubject($subj);
-            }
-
-            // Render message template
-            $body = $this->renderer->makeBody($message, $target, $transport);
-
-            // Save body first to allow retry
-            $log->setBody($body);
-
-            // Send message via transport
-            if ($transport->send($message, $target, $body)) {
-                $log->markAsSucceeded();
-            }
-        } catch (Throwable $e) {
-            LoggerHelper::logRawException($this->logger, $e);
-
-            // Store exception as result
-            $log->markAsFailed(Exception::oneLiner($e));
+        // Fill subject line if the transport needs it
+        if ($transport->isSubjectRequired()) {
+            $subj = $this->renderer->makeSubject($message, $target);
+            $message->setSubject($subj);
         }
 
-        $this->logRepo->save($log);
+        // Render message template
+        // Do not store body in the message itself to allow redelivery on body-related failures
+        $body = $this->renderer->makeBody($message, $target, $transport);
 
-        return $log->isSucceeded();
+        // Send message via transport
+        $this->sendThrough($transport, $target, $message, $body);
+
+        // Message accepted
+        return true;
+    }
+
+    /**
+     * @throws \Throwable
+     * @throws \BetaKiller\Repository\RepositoryException
+     * @throws \BetaKiller\Notification\NotificationException
+     */
+    public function retry(NotificationLogInterface $logRecord): void
+    {
+        if ($logRecord->isSucceeded()) {
+            throw new NotificationException('Can not retry succeeded message; hash ":hash"', [
+                ':hash' => $logRecord->getHash(),
+            ]);
+        }
+
+        $message   = $this->createMessageFromLogRecord($logRecord);
+        $target    = $this->detectLogRecordTarget($logRecord);
+        $transport = $this->getMessageTransport($message);
+        $body      = $logRecord->getBody();
+
+        $this->sendThrough($transport, $target, $message, $body);
     }
 
     private function isTransportSupported(EnvelopeInterface $envelope, TransportInterface $transport): bool
@@ -226,49 +232,57 @@ final readonly class NotificationFacade
         return $transport->isEnabledFor($target);
     }
 
-    public function retry(NotificationLogInterface $logRecord): bool
+    private function createMessageFromLogRecord(NotificationLogInterface $logRecord): MessageInterface
     {
-        if ($logRecord->isSucceeded()) {
-            throw new NotificationException('Can not retry succeeded message; hash ":hash"', [
-                ':hash' => $logRecord->getHash(),
-            ]);
+        $message = $this->messageFactory->create($logRecord->getMessageName());
+
+        $subject = $logRecord->getSubject();
+
+        if ($subject) {
+            $message->setSubject($subject);
         }
 
-        $target = $this->detectLogRecordTarget($logRecord);
-
-        if (!$target) {
-            throw new NotificationException('Can not retry message without target; hash ":hash"', [
-                ':hash' => $logRecord->getHash(),
-            ]);
+        // Keep action URL
+        if ($logRecord->hasActionUrl()) {
+            $message->setActionUrl($logRecord->getActionUrl());
         }
 
-        $body = $logRecord->getBody();
+        return $message;
+    }
 
-        if (!$body) {
-            throw new NotificationException('Can not retry message without a body; hash ":hash"', [
-                ':hash' => $logRecord->getHash(),
-            ]);
-        }
+    /**
+     * @param \BetaKiller\Notification\TransportInterface       $transport
+     * @param \BetaKiller\Notification\MessageTargetInterface   $target
+     * @param \BetaKiller\Notification\Message\MessageInterface $message
+     * @param string                                            $body
+     * @param \BetaKiller\Model\NotificationLogInterface|null   $logRecord
+     *
+     * @return void
+     * @throws \BetaKiller\Notification\NotificationException
+     * @throws \BetaKiller\Repository\RepositoryException
+     * @throws \Throwable
+     */
+    private function sendThrough(
+        TransportInterface $transport,
+        MessageTargetInterface $target,
+        MessageInterface $message,
+        string $body
+    ): void {
+        // Create log record if not exists (even for retry)
+        $logRecord = NotificationLog::createFrom($transport, $target, $message, $body);
 
         try {
-            $message   = $this->messageFactory->create($logRecord->getMessageName());
-            $transport = $this->getMessageTransport($message);
-
-            if ($transport->isSubjectRequired()) {
-                $subject = $logRecord->getSubject();
-
-                if (!$subject) {
-                    throw new NotificationException('Can not retry message without a subject line; hash ":hash"', [
-                        ':hash' => $logRecord->getHash(),
-                    ]);
-                }
-
-                $message->setSubject($subject);
+            if ($transport->isSubjectRequired() && !$message->getSubject()) {
+                throw new NotificationException('Subject line is required by transport ":transport"; hash ":hash"', [
+                    ':transport' => $transport::getName(),
+                    ':hash'      => $logRecord->getHash(),
+                ]);
             }
 
-            // Keep action URL
-            if ($logRecord->hasActionUrl()) {
-                $message->setActionUrl($logRecord->getActionUrl());
+            if (!$body) {
+                throw new NotificationException('Can not send a message without a body; hash ":hash"', [
+                    ':hash' => $logRecord->getHash(),
+                ]);
             }
 
             if ($transport->send($message, $target, $body)) {
@@ -276,16 +290,16 @@ final readonly class NotificationFacade
             } else {
                 $logRecord->markAsRejected();
             }
-        } catch (Throwable $e) {
-            LoggerHelper::logRawException($this->logger, $e);
 
+            $this->logRepo->save($logRecord);
+        } catch (Throwable $e) {
             // Store exception as result
             $logRecord->markAsFailed(Exception::oneLiner($e));
+            $this->logRepo->save($logRecord);
+
+            // Re-throw to allow redelivery
+            throw $e;
         }
-
-        $this->logRepo->save($logRecord);
-
-        return $logRecord->isSucceeded();
     }
 
     public function dismissDirect(string $messageCodename, MessageTargetInterface $target): void
@@ -539,7 +553,8 @@ final readonly class NotificationFacade
         $this->queueContext->purgeQueue($this->regularQueue);
     }
 
-    private function isMessageEnabledForTarget(EnvelopeInterface $envelope): bool {
+    private function isMessageEnabledForTarget(EnvelopeInterface $envelope): bool
+    {
         $target = $envelope->getTarget();
 
         if (!$target instanceof UserInterface) {
@@ -671,6 +686,8 @@ final readonly class NotificationFacade
             return new PhoneMessageTarget($targetString, $log->getLanguageIsoCode());
         }
 
-        return null;
+        throw new NotificationException('Can not detect target from log record; hash ":hash"', [
+            ':hash' => $log->getHash(),
+        ]);
     }
 }

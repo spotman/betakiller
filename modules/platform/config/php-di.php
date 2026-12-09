@@ -267,7 +267,7 @@ return [
                     'prefix' => $appEnv->getCachePrefix(),
                 ],
 
-                'redelivery_delay'        => 300,
+                'redelivery_delay'        => 120,
                 'timeout'                 => 15,
                 'read_write_timeout'      => 5,
                 'phpredis_retry_interval' => 5,

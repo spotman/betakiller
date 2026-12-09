@@ -45,18 +45,26 @@ class NotificationLog extends \ORM implements NotificationLogInterface
     }
 
     public static function createFrom(
-        MessageInterface $message,
+        TransportInterface $transport,
         MessageTargetInterface $target,
-        TransportInterface $transport
+        MessageInterface $message,
+        string $body
     ): NotificationLogInterface {
         $entity = (new self())
             ->setHash($message::calculateHashFor($target))
             ->setProcessedAt(new DateTimeImmutable())
             ->setMessageName($message::getCodename())
             ->setTarget($target)
+            ->setBody($body)
             ->setTransport($transport)
             ->setLanguageIsoCode($target->getLanguageIsoCode())
             ->markAsPending();
+
+        $subject = $message->getSubject();
+
+        if ($subject) {
+            $entity->setSubject($subject);
+        }
 
         if ($message->hasActionUrl()) {
             $entity->setActionUrl($message->getActionUrl());

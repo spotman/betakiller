@@ -1,4 +1,5 @@
 <?php
+
 declare(strict_types=1);
 
 namespace BetaKiller\Daemon;
@@ -12,6 +13,7 @@ use BetaKiller\Notification\MessageSerializer;
 use BetaKiller\Notification\NotificationException;
 use BetaKiller\Notification\NotificationFacade;
 use BetaKiller\Service\MaintenanceModeService;
+use Enqueue\Redis\RedisMessage;
 use Interop\Queue\Consumer;
 use Interop\Queue\Context;
 use Interop\Queue\Message;
@@ -19,6 +21,7 @@ use Psr\Log\LoggerInterface;
 use React\EventLoop\LoopInterface;
 use React\EventLoop\TimerInterface;
 use React\Promise\PromiseInterface;
+
 use function React\Promise\resolve;
 
 final class NotificationWorkerDaemon extends AbstractDaemon
@@ -56,12 +59,13 @@ final class NotificationWorkerDaemon extends AbstractDaemon
     private MaintenanceModeService $maintenance;
 
     /**
-     * @var bool
+     * @var int
      */
-    private bool $isFailed = false;
+    private int $pauseCounter = 0;
 
     private ?TimerInterface $pollingTimer = null;
-    private ?TimerInterface $failureTimer = null;
+
+    private ?TimerInterface $pauseTimer = null;
 
     /**
      * NotificationWorkerDaemon constructor.
@@ -74,12 +78,12 @@ final class NotificationWorkerDaemon extends AbstractDaemon
      * @param \Psr\Log\LoggerInterface                              $logger
      */
     public function __construct(
-        Context                        $context,
+        Context $context,
         BoundedEventTransportInterface $eventTransport,
-        MessageSerializer              $serializer,
-        NotificationFacade             $notification,
-        MaintenanceModeService         $maintenance,
-        LoggerInterface                $logger
+        MessageSerializer $serializer,
+        NotificationFacade $notification,
+        MaintenanceModeService $maintenance,
+        LoggerInterface $logger
     ) {
         $this->context        = $context;
         $this->eventTransport = $eventTransport;
@@ -97,13 +101,15 @@ final class NotificationWorkerDaemon extends AbstractDaemon
         $regularConsumer  = $this->context->createConsumer($regularQueue);
         $priorityConsumer = $this->context->createConsumer($priorityQueue);
 
-        $this->pollingTimer = $loop->addPeriodicTimer(1, function () use ($loop, $regularConsumer, $priorityConsumer) {
-            if ($this->isFailed) {
-                $this->failureTimer ??= $loop->addTimer(10, function () {
-                    $this->isFailed     = false;
-                    $this->failureTimer = null;
-                });
+        $this->pauseTimer = $loop->addPeriodicTimer(1, function () {
+            if ($this->pauseCounter > 0) {
+                $this->pauseCounter--;
+            }
+        });
 
+        $this->pollingTimer = $loop->addPeriodicTimer(1, function () use ($loop, $regularConsumer, $priorityConsumer) {
+            // Prevent processing during pause
+            if ($this->isPaused()) {
                 return;
             }
 
@@ -132,6 +138,23 @@ final class NotificationWorkerDaemon extends AbstractDaemon
         return resolve();
     }
 
+    /**
+     * Stop processing for N seconds
+     *
+     * @param int $seconds
+     *
+     * @return void
+     */
+    private function pauseFor(int $seconds): void
+    {
+        $this->pauseCounter += $seconds;
+    }
+
+    private function isPaused(): bool
+    {
+        return $this->pauseCounter > 0;
+    }
+
     private function processConsumer(Consumer $consumer): bool
     {
         // Check message
@@ -141,18 +164,12 @@ final class NotificationWorkerDaemon extends AbstractDaemon
             return false;
         }
 
-        $result = $this->processMessage($message);
+        $this->processMessage($message, $consumer);
 
-        if ($result) {
-            $consumer->acknowledge($message);
-        } else {
-            $consumer->reject($message);
-        }
-
-        return $result;
+        return true;
     }
 
-    private function processMessage(Message $queueMessage): bool
+    private function processMessage(Message $queueMessage, Consumer $consumer): void
     {
         try {
             $this->logger->debug($queueMessage->getBody());
@@ -161,14 +178,28 @@ final class NotificationWorkerDaemon extends AbstractDaemon
             $envelope = $this->serializer->unserialize($queueMessage->getBody());
 
             // Send through transports
-            return $this->notification->send($envelope);
+            $result = $this->notification->send($envelope);
+
+            if ($result) {
+                // Message sent successfully => remove from queue
+                $consumer->acknowledge($queueMessage);
+            } else {
+                // Message can not be sent => reject without retry
+                $consumer->reject($queueMessage);
+            }
         } catch (\Throwable $e) {
+            $this->pauseFor(5);
+
+            // How many times this message delivery was retried
+            $retriesCounter = $queueMessage->getHeader('attempts', 0);
+
+            // Remove failing message from the queue after 5 failed attempts
+            if ($retriesCounter >= 5) {
+                $consumer->reject($queueMessage);
+            }
+
+            // Do not re-throw exception here
             LoggerHelper::logRawException($this->logger, $e);
-
-            $this->isFailed = true;
-
-            // Temp fix for failing tasks
-            return false;
         }
     }
 
@@ -282,8 +313,8 @@ final class NotificationWorkerDaemon extends AbstractDaemon
             $loop->cancelTimer($this->pollingTimer);
         }
 
-        if ($this->failureTimer) {
-            $loop->cancelTimer($this->failureTimer);
+        if ($this->pauseTimer) {
+            $loop->cancelTimer($this->pauseTimer);
         }
 
         $this->eventTransport->stopConsuming($loop);
