@@ -8,7 +8,7 @@ if (!defined('DUMP_LENGTH')) {
 }
 
 if (!defined('DUMP_DEPTH')) {
-    define('DUMP_DEPTH', 5);
+    define('DUMP_DEPTH', 3);
 }
 
 ?>
