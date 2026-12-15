@@ -1,4 +1,5 @@
 <?php
+
 declare(strict_types=1);
 
 namespace BetaKiller\MessageBus;
@@ -8,28 +9,15 @@ use BetaKiller\Helper\LoggerHelper;
 use Clue\React\Redis\Client;
 use Clue\React\Redis\Factory;
 use Psr\Log\LoggerInterface;
+use React\EventLoop\Loop;
 use React\EventLoop\LoopInterface;
 use React\Promise\PromiseInterface;
+
 use function React\Promise\all;
 use function React\Promise\reject;
 
 abstract class AbstractEsbTransport implements EventTransportInterface
 {
-    /**
-     * @var \BetaKiller\Env\AppEnvInterface
-     */
-    private AppEnvInterface $appEnv;
-
-    /**
-     * @var \BetaKiller\MessageBus\EventSerializerInterface
-     */
-    protected EventSerializerInterface $serializer;
-
-    /**
-     * @var \Psr\Log\LoggerInterface
-     */
-    protected LoggerInterface $logger;
-
     /**
      * @var \Clue\React\Redis\Client|null
      */
@@ -62,23 +50,23 @@ abstract class AbstractEsbTransport implements EventTransportInterface
      * @param \BetaKiller\MessageBus\EventSerializerInterface $serializer
      * @param \Psr\Log\LoggerInterface                        $logger
      */
-    public function __construct(AppEnvInterface $appEnv, EventSerializerInterface $serializer, LoggerInterface $logger)
-    {
-        $this->appEnv     = $appEnv;
-        $this->serializer = $serializer;
-        $this->logger     = $logger;
+    public function __construct(
+        private AppEnvInterface $appEnv,
+        private EventSerializerInterface $serializer,
+        private LoggerInterface $logger
+    ) {
     }
 
     /**
      * @inheritDoc
      */
-    public function startConsuming(LoopInterface $loop): void
+    public function startConsuming(): void
     {
         if ($this->isConsuming) {
-            throw new \LogicException('Consuming is already started');
+            throw new \LogicException('ESB events consuming is already started');
         }
 
-        $client = $this->getSubClient($loop);
+        $client = $this->getSubClient();
 
         // Start consuming
         foreach ($this->singleHandlers as $channel => $handlers) {
@@ -95,8 +83,12 @@ abstract class AbstractEsbTransport implements EventTransportInterface
     /**
      * @inheritDoc
      */
-    public function stopConsuming(LoopInterface $loop): void
+    public function stopConsuming(): void
     {
+        if (!$this->isConsuming) {
+            throw new \LogicException('ESB events consuming was not started');
+        }
+
         if ($this->subClient) {
             // Unsubscribe from everything
             foreach ($this->singleHandlers as $channel => $handlers) {
@@ -107,8 +99,8 @@ abstract class AbstractEsbTransport implements EventTransportInterface
                 $this->subClient->punsubscribe($pattern);
             }
 
-            // A graceful stop
-            $this->subClient->end();
+//            // A graceful stop
+//            $this->client->end();
         }
 
         $this->isConsuming = false;
@@ -165,19 +157,24 @@ abstract class AbstractEsbTransport implements EventTransportInterface
 
     abstract protected function getTopicName(): string;
 
-    private function getPubClient(LoopInterface $loop): Client
+    private function getPubClient(): Client
     {
         if (!$this->pubClient) {
-            $this->pubClient = $this->createClient($loop);
+            // Keep this connection alive for 100ms only - this will prevent web requests` stalling
+            $this->pubClient = $this->createClient(0.1);
+
+            // Unset client after successful closure
+            $this->pubClient->on('close', fn() => $this->pubClient = null);
+
         }
 
         return $this->pubClient;
     }
 
-    private function getSubClient(LoopInterface $loop): Client
+    private function getSubClient(): Client
     {
         if (!$this->subClient) {
-            $this->subClient = $this->createClient($loop);
+            $this->subClient = $this->createClient();
 
             // Add event handlers only once
             $this->subClient->on('message', function ($channel, $payload) {
@@ -195,17 +192,28 @@ abstract class AbstractEsbTransport implements EventTransportInterface
                     LoggerHelper::logRawException($this->logger, $e);
                 }
             });
+
+            // Unset client after successful closure
+            $this->subClient->on('close', fn() => $this->subClient = null);
         }
 
         return $this->subClient;
     }
 
-    private function createClient(LoopInterface $loop): Client
+    /**
+     * @param float|null $ttl Connection lifetime in seconds ("null" means "forever")
+     *
+     * @return \Clue\React\Redis\Client
+     */
+    private function createClient(float $ttl = null): Client
     {
         $host = $this->appEnv->getEnvVariable('REDIS_HOST');
         $port = $this->appEnv->getEnvVariable('REDIS_PORT');
 
         $uri = sprintf('redis://%s:%d?timeout=5', $host, $port);
+
+        // Lazy instantiation of the LoopInterface instead of DI call upon startup
+        $loop = Loop::get();
 
         $factory = new Factory($loop);
 
@@ -215,26 +223,26 @@ abstract class AbstractEsbTransport implements EventTransportInterface
             LoggerHelper::logRawException($this->logger, $e);
         });
 
+        if ($ttl) {
+            $loop->addTimer($ttl, function() use ($client) {
+                $client->end();
+            });
+        }
+
         return $client;
     }
 
     protected function publishEvent(ExternalEventMessageInterface $event): void
     {
-        $loop = \React\EventLoop\Factory::create();
-
-        $client = $this->createClient($loop);
-
         $channel = $this->makeChannelName($event::getExternalName());
         $message = $this->serializer->encode($event);
 
         // Send and close connection
+        $client = $this->getPubClient();
+
         $client->publish($channel, $message)->otherwise(function (\Throwable $e) {
             LoggerHelper::logRawException($this->logger, $e);
         });
-
-        $client->end();
-
-        $loop->run();
     }
 
     protected function subscribeSingle(string $eventName, callable $handler): void

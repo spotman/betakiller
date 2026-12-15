@@ -9,7 +9,10 @@ use BetaKiller\Console\ConsoleTaskLocatorInterface;
 use BetaKiller\Daemon\AbstractDaemon;
 use BetaKiller\Daemon\DaemonException;
 use BetaKiller\Daemon\DaemonInterface;
+use BetaKiller\Daemon\PcntlSignalsTrait;
+use BetaKiller\Daemon\SupervisorDaemon;
 use BetaKiller\Env\AppEnvInterface;
+use BetaKiller\Helper\LoggerHelper;
 use BetaKiller\Task\Daemon\Runner;
 use Psr\Log\LoggerInterface;
 use React\ChildProcess\Process;
@@ -32,6 +35,8 @@ use function React\Promise\resolve;
 
 final class DaemonController
 {
+    use PcntlSignalsTrait;
+
     public const RETRY_LIMIT = 30;
 
     private const AUTO_RESTART_STATUSES = [
@@ -49,21 +54,6 @@ final class DaemonController
      */
     private DaemonUnitCollectionInterface $registry;
 
-    /**
-     * @var \BetaKiller\Env\AppEnvInterface
-     */
-    private AppEnvInterface $appEnv;
-
-    /**
-     * @var \Psr\Log\LoggerInterface
-     */
-    private LoggerInterface $logger;
-
-    /**
-     * @var \React\EventLoop\LoopInterface
-     */
-    private LoopInterface $loop;
-
     private bool $isStoppingDaemons = false;
 
     private bool $isRestartingDaemons = false;
@@ -72,11 +62,6 @@ final class DaemonController
      * @var TimerInterface[]
      */
     private array $systemTimers = [];
-
-    /**
-     * @var \BetaKiller\Config\ConfigProviderInterface
-     */
-    private ConfigProviderInterface $config;
 
     /**
      * DaemonController constructor.
@@ -88,17 +73,12 @@ final class DaemonController
      * @param \Psr\Log\LoggerInterface                        $logger
      */
     public function __construct(
-        private ConsoleTaskLocatorInterface $taskLocator,
-        AppEnvInterface $appEnv,
-        ConfigProviderInterface $config,
-        LoopInterface $loop,
-        LoggerInterface $logger
+        private readonly ConsoleTaskLocatorInterface $taskLocator,
+        private readonly AppEnvInterface $appEnv,
+        private readonly ConfigProviderInterface $config,
+        private readonly LoopInterface $loop,
+        private readonly LoggerInterface $logger
     ) {
-        $this->appEnv = $appEnv;
-        $this->config = $config;
-        $this->loop   = $loop;
-        $this->logger = $logger;
-
         $this->registry = new DaemonUnitCollection();
         $this->workflow = $this->makeWorkflow();
     }
@@ -153,7 +133,7 @@ final class DaemonController
         return new Workflow($definition, $marking);
     }
 
-    public function bindSystemCounters(): void
+    public function bindLoop(): void
     {
         // Leak failure counters each 10 seconds (emulate "leaky bucket" algorithm)
         $this->systemTimers[] = $this->loop->addPeriodicTimer(10, function () {
@@ -161,10 +141,32 @@ final class DaemonController
                 $this->leakFailureCounter($unit);
             }
         });
+
+        // Reload signal => hot restart
+        $this->addSignalHandler(SupervisorDaemon::SIGNAL_RELOAD, function () {
+            try {
+                $this->restartStopped();
+            } catch (Throwable $e) {
+                LoggerHelper::logRawException($this->logger, $e);
+            }
+        });
+
+        // Restart signal => hot restart
+        $this->addSignalHandler(SupervisorDaemon::SIGNAL_RESTART, function () {
+            try {
+                $this->restartRunning();
+            } catch (Throwable $e) {
+                LoggerHelper::logRawException($this->logger, $e);
+            }
+        });
+
+        $this->bindSignalHandlers($this->loop);
     }
 
-    public function removeSystemCounters(): void
+    public function unbindLoop(): void
     {
+        $this->unbindSignalHandlers($this->loop);
+
         foreach ($this->systemTimers as $systemTimer) {
             $this->loop->cancelTimer($systemTimer);
         }

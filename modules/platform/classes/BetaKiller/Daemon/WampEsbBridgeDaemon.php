@@ -107,7 +107,7 @@ final class WampEsbBridgeDaemon extends AbstractDaemon
                     ':next' => $session->getSessionId(),
                 ]);
 
-                $this->transport->stopConsuming($loop);
+                $this->transport->stopConsuming();
             }
 
             // Store session for future use
@@ -118,7 +118,7 @@ final class WampEsbBridgeDaemon extends AbstractDaemon
                 ':realm' => $session->getRealm(),
             ]);
 
-            $this->transport->startConsuming($loop);
+            $this->transport->startConsuming();
 
             $this->markAsIdle();
         });
@@ -128,7 +128,7 @@ final class WampEsbBridgeDaemon extends AbstractDaemon
             $this->markAsProcessing();
 
             if ($this->clientSession) {
-                $this->transport->stopConsuming($loop);
+                $this->transport->stopConsuming();
 
                 $this->clientSession = null;
             }
@@ -146,7 +146,7 @@ final class WampEsbBridgeDaemon extends AbstractDaemon
 
     public function stopDaemon(LoopInterface $loop): PromiseInterface
     {
-        $this->transport->stopConsuming($loop);
+        $this->transport->stopConsuming();
 
         // Stop client and disconnect
         $this->wampClient->setAttemptRetry(false);

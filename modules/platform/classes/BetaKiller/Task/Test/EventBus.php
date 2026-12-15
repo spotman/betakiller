@@ -56,8 +56,8 @@ final readonly class EventBus implements ConsoleTaskInterface
             return reject();
         });
 
-        $this->outbound->startConsuming($loop);
-        $this->bounded->startConsuming($loop);
+        $this->outbound->startConsuming();
+        $this->bounded->startConsuming();
 
         $this->logger->info('Listening to bounded and outbound events');
 

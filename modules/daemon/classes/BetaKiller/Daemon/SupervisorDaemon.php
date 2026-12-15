@@ -46,25 +46,7 @@ final class SupervisorDaemon extends AbstractDaemon
 
     public function startDaemon(LoopInterface $loop): PromiseInterface
     {
-        // Reload signal => hot restart
-        $loop->addSignal(self::SIGNAL_RELOAD, function () {
-            try {
-                $this->controller->restartStopped();
-            } catch (Throwable $e) {
-                LoggerHelper::logRawException($this->logger, $e);
-            }
-        });
-
-        // Restart signal => hot restart
-        $loop->addSignal(self::SIGNAL_RESTART, function () {
-            try {
-                $this->controller->restartRunning();
-            } catch (Throwable $e) {
-                LoggerHelper::logRawException($this->logger, $e);
-            }
-        });
-
-        $this->controller->bindSystemCounters();
+        $this->controller->bindLoop();
 
         // Do not wait and allow Runner to start the loop (run loop-based event handlers)
         $this->controller->startAll()->done(function () {
@@ -77,7 +59,7 @@ final class SupervisorDaemon extends AbstractDaemon
     public function stopDaemon(LoopInterface $loop): PromiseInterface
     {
         // Stop all system timers
-        $this->controller->removeSystemCounters();
+        $this->controller->unbindLoop();
 
         // Wait for all sub-processes
         $stopPromise = $this->controller->stopAll();

@@ -209,12 +209,12 @@ final class ServerSentEventEmitterDaemon extends AbstractDaemon
             return $result;
         });
 
-        $this->transport->startConsuming($loop);
+        $this->transport->startConsuming();
     }
 
     private function unbindEsbHandler(LoopInterface $loop): void
     {
-        $this->transport->stopConsuming($loop);
+        $this->transport->stopConsuming();
     }
 
     private function forwardEvent(OutboundEventMessageInterface $event): PromiseInterface

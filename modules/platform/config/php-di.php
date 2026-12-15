@@ -306,8 +306,18 @@ return [
         ScheduleTargetSpecInterface::class => autowire(UserScheduleTargetSpec::class),
 
         // Single loop instance for simplicity
-        LoopInterface::class               => factory(static function () {
-            return Loop::get();
+        LoopInterface::class               => factory(static function (LoggerInterface $logger, AppEnvInterface $appEnv) {
+            if (!$appEnv->isCli()) {
+                throw new Exception('Event Loop must not be initialized through DI for web requests');
+            }
+
+            $loop = Loop::get();
+
+            $loop->futureTick(function () use ($logger) {
+                $logger->debug('Event loop started');
+            });
+
+            return $loop;
         }),
 
         OrmFactoryInterface::class    => autowire(OrmFactory::class),
@@ -366,7 +376,7 @@ return [
         DebugBarFactoryInterface::class       => autowire(DebugBarFactory::class),
         DebugBarAccessControlInterface::class => autowire(DebugBarAccessControl::class),
 
-        StorageInterface::class => factory(function(AppEnvInterface $appEnv) {
+        StorageInterface::class => factory(function (AppEnvInterface $appEnv) {
             return new FileStorage($appEnv->getTempPath('phpdebugbar-storage'));
         }),
     ],

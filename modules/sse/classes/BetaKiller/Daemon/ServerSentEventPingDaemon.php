@@ -66,7 +66,7 @@ final class ServerSentEventPingDaemon extends AbstractDaemon
             fn(SseHeartbeatEvent $event) => $this->proceedEvent($event)
         );
 
-        $this->outboundTransport->startConsuming($loop);
+        $this->outboundTransport->startConsuming();
 
         return resolve();
     }
@@ -81,7 +81,7 @@ final class ServerSentEventPingDaemon extends AbstractDaemon
             $loop->cancelTimer($this->checkTimer);
         }
 
-        $this->outboundTransport->stopConsuming($loop);
+        $this->outboundTransport->stopConsuming();
 
         return resolve();
     }

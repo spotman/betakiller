@@ -11,6 +11,7 @@ use BetaKiller\Daemon\DaemonFactory;
 use BetaKiller\Daemon\DaemonInterface;
 use BetaKiller\Daemon\DaemonLockFactory;
 use BetaKiller\Daemon\FsWatcher;
+use BetaKiller\Daemon\PcntlSignalsTrait;
 use BetaKiller\Daemon\ShutdownDaemonException;
 use BetaKiller\Dev\MemoryProfiler;
 use BetaKiller\Env\AppEnvInterface;
@@ -31,7 +32,6 @@ use function gc_enabled;
 use function gc_mem_caches;
 use function getmypid;
 use function memory_get_peak_usage;
-use function pcntl_async_signals;
 use function React\Async\await;
 use function React\Promise\Timer\timeout;
 use function ucfirst;
@@ -45,6 +45,8 @@ use const SIGUSR1;
 
 final class Runner extends AbstractTask
 {
+    use PcntlSignalsTrait;
+
     private const ARG_NAME = 'name';
 
     public const SIGNAL_PROFILE  = SIGPROF;
@@ -58,31 +60,6 @@ final class Runner extends AbstractTask
     private const STATUS_SHUTDOWN = 'shutdown';
 
     /**
-     * @var \BetaKiller\Daemon\DaemonFactory
-     */
-    private DaemonFactory $daemonFactory;
-
-    /**
-     * @var \BetaKiller\Daemon\DaemonLockFactory
-     */
-    private DaemonLockFactory $lockFactory;
-
-    /**
-     * @var \BetaKiller\Env\AppEnvInterface
-     */
-    private AppEnvInterface $appEnv;
-
-    /**
-     * @var \BetaKiller\Daemon\FsWatcher
-     */
-    private FsWatcher $fsWatcher;
-
-    /**
-     * @var \BetaKiller\Log\LoggerInterface
-     */
-    private LoggerInterface $logger;
-
-    /**
      * @var string
      */
     private string $codename;
@@ -91,11 +68,6 @@ final class Runner extends AbstractTask
      * @var \BetaKiller\Daemon\DaemonInterface|null
      */
     private ?DaemonInterface $daemon = null;
-
-    /**
-     * @var \React\EventLoop\LoopInterface
-     */
-    private LoopInterface $loop;
 
     /**
      * @var \BetaKiller\ProcessLock\LockInterface
@@ -145,11 +117,6 @@ final class Runner extends AbstractTask
     private int $maxMemoryIncrease;
 
     /**
-     * @var \BetaKiller\Dev\MemoryProfiler
-     */
-    private MemoryProfiler $memProf;
-
-    /**
      * @var int
      */
     private int $exitCode = DaemonInterface::EXIT_CODE_OK;
@@ -166,22 +133,14 @@ final class Runner extends AbstractTask
      * @param \BetaKiller\Log\LoggerInterface      $logger
      */
     public function __construct(
-        DaemonFactory $daemonFactory,
-        DaemonLockFactory $lockFactory,
-        AppEnvInterface $appEnv,
-        FsWatcher $fsWatcher,
-        MemoryProfiler $memProf,
-        LoopInterface $loop,
-        LoggerInterface $logger
+        private readonly DaemonFactory $daemonFactory,
+        private readonly DaemonLockFactory $lockFactory,
+        private readonly AppEnvInterface $appEnv,
+        private readonly FsWatcher $fsWatcher,
+        private readonly MemoryProfiler $memProf,
+        private readonly LoopInterface $loop,
+        private readonly LoggerInterface $logger
     ) {
-        $this->daemonFactory = $daemonFactory;
-        $this->lockFactory   = $lockFactory;
-        $this->appEnv        = $appEnv;
-        $this->fsWatcher     = $fsWatcher;
-        $this->memProf       = $memProf;
-        $this->loop          = $loop;
-        $this->logger        = $logger;
-
         $this->maxMemoryIncrease = (int)$appEnv->getEnvVariable('DAEMON_MAX_MEMORY_USAGE', true);
     }
 
@@ -200,7 +159,6 @@ final class Runner extends AbstractTask
      *
      * @return void
      * @throws \BetaKiller\Daemon\DaemonException
-     * @throws \BetaKiller\Task\TaskException
      */
     public function run(ConsoleInputInterface $params): void
     {
@@ -217,6 +175,8 @@ final class Runner extends AbstractTask
         try {
             $this->startDaemon();
             $this->bindTimers();
+            $this->addSignalHandlers();
+            $this->bindSignalHandlers($this->loop);
 
             // Based on the included files from startDaemon()
             $this->startFsWatcher();
@@ -381,7 +341,6 @@ final class Runner extends AbstractTask
      */
     private function bindTimers(): void
     {
-        $this->addSignalHandlers();
         $this->addStopTimer();
         $this->addGcTimer();
         $this->addPingDatabaseHandler();
@@ -444,6 +403,7 @@ final class Runner extends AbstractTask
             $this->removeTimers();
             $this->stopFsWatcher();
             $this->stopDaemon();
+            $this->unbindSignalHandlers($this->loop);
         } catch (Throwable $e) {
             // Force kill + notify supervisor about problem via non-zero exit status
             $this->processException($e);
@@ -484,8 +444,6 @@ final class Runner extends AbstractTask
 
     private function addSignalHandlers(): void
     {
-        pcntl_async_signals(true);
-
         $shutdownHandler = function (int $signal) {
             $this->logger->debug('Received signal ":value" for ":name" daemon', [
                 ':value' => $signal,
@@ -498,16 +456,16 @@ final class Runner extends AbstractTask
         /**
          * @see https://stackoverflow.com/a/38991496
          */
-        $this->loop->addSignal(SIGHUP, $shutdownHandler);
-        $this->loop->addSignal(SIGINT, $shutdownHandler);
-        $this->loop->addSignal(SIGQUIT, $shutdownHandler);
+        $this->addSignalHandler(SIGHUP, $shutdownHandler);
+        $this->addSignalHandler(SIGINT, $shutdownHandler);
+        $this->addSignalHandler(SIGQUIT, $shutdownHandler);
 
         if ($this->daemon->isShutdownOnSigTermAllowed()) {
             // Stop on SIGTERM
-            $this->loop->addSignal(SIGTERM, $shutdownHandler);
+            $this->addSignalHandler(SIGTERM, $shutdownHandler);
         } else {
             // Install no-op handler instead
-            $this->loop->addSignal(SIGTERM, function () {
+            $this->addSignalHandler(SIGTERM, function () {
                 $this->logger->notice('SIGTERM sent to ":name" Daemon, but that signal is not supported', [
                     ':name' => $this->codename,
                 ]);
@@ -515,10 +473,10 @@ final class Runner extends AbstractTask
             });
 
             // Shutdown on default signal
-            $this->loop->addSignal(self::SIGNAL_SHUTDOWN, $shutdownHandler);
+            $this->addSignalHandler(self::SIGNAL_SHUTDOWN, $shutdownHandler);
         }
 
-        $this->loop->addSignal(self::SIGNAL_PROFILE, function () {
+        $this->addSignalHandler(self::SIGNAL_PROFILE, function () {
             $this->dumpMemory();
         });
     }

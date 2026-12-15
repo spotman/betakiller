@@ -15,14 +15,12 @@ interface EventTransportInterface
     /**
      * Start consuming loop
      *
-     * @param \React\EventLoop\LoopInterface $loop
      */
-    public function startConsuming(LoopInterface $loop): void;
+    public function startConsuming(): void;
 
     /**
      * Stop consuming loop
      *
-     * @param \React\EventLoop\LoopInterface $loop
      */
-    public function stopConsuming(LoopInterface $loop): void;
+    public function stopConsuming(): void;
 }

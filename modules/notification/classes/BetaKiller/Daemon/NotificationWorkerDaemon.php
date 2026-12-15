@@ -243,7 +243,7 @@ final class NotificationWorkerDaemon extends AbstractDaemon
             }
         }
 
-        $this->eventTransport->startConsuming($loop);
+        $this->eventTransport->startConsuming();
     }
 
     private function checkEvent(string $eventFQN, bool $isBroadcast): void
@@ -317,7 +317,7 @@ final class NotificationWorkerDaemon extends AbstractDaemon
             $loop->cancelTimer($this->pauseTimer);
         }
 
-        $this->eventTransport->stopConsuming($loop);
+        $this->eventTransport->stopConsuming();
 
         $this->context->close();
 

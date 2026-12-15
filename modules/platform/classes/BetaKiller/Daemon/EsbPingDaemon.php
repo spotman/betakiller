@@ -117,8 +117,8 @@ final class EsbPingDaemon extends AbstractDaemon
             fn(HeartbeatOutboundEvent $event) => $this->proceedOutboundEvent($event)
         );
 
-        $this->boundedTransport->startConsuming($loop);
-        $this->outboundTransport->startConsuming($loop);
+        $this->boundedTransport->startConsuming();
+        $this->outboundTransport->startConsuming();
 
         return resolve();
     }
@@ -133,8 +133,8 @@ final class EsbPingDaemon extends AbstractDaemon
             $loop->cancelTimer($this->checkTimer);
         }
 
-        $this->boundedTransport->stopConsuming($loop);
-        $this->outboundTransport->stopConsuming($loop);
+        $this->boundedTransport->stopConsuming();
+        $this->outboundTransport->stopConsuming();
 
         return resolve();
     }
