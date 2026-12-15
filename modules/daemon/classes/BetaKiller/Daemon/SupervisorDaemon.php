@@ -4,11 +4,10 @@ declare(strict_types=1);
 namespace BetaKiller\Daemon;
 
 use BetaKiller\Daemon\Supervisor\DaemonController;
-use BetaKiller\Helper\LoggerHelper;
+use BetaKiller\Env\AppEnvInterface;
 use Psr\Log\LoggerInterface;
 use React\EventLoop\LoopInterface;
 use React\Promise\PromiseInterface;
-use Throwable;
 use function React\Promise\resolve;
 use const SIGUSR1;
 use const SIGUSR2;
@@ -30,18 +29,25 @@ final class SupervisorDaemon extends AbstractDaemon
      */
     private LoggerInterface $logger;
 
+    private ?SupervisorApiServer $apiServer = null;
+
+    private AppEnvInterface $appEnv;
+
     /**
      * Supervisor constructor.
      *
      * @param \BetaKiller\Daemon\Supervisor\DaemonController $controller
      * @param \Psr\Log\LoggerInterface                       $logger
+     * @param \BetaKiller\Env\AppEnvInterface                 $appEnv
      */
     public function __construct(
         DaemonController $controller,
-        LoggerInterface  $logger
+        LoggerInterface  $logger,
+        AppEnvInterface $appEnv
     ) {
         $this->logger     = $logger;
         $this->controller = $controller;
+        $this->appEnv     = $appEnv;
     }
 
     public function startDaemon(LoopInterface $loop): PromiseInterface
@@ -52,6 +58,9 @@ final class SupervisorDaemon extends AbstractDaemon
         $this->controller->startAll()->done(function () {
             $this->logger->info('Supervisor is started');
         });
+
+        $this->apiServer = new SupervisorApiServer($loop, $this->controller, $this->appEnv);
+        $this->apiServer->start();
 
         return resolve();
     }
@@ -69,6 +78,9 @@ final class SupervisorDaemon extends AbstractDaemon
             fn() => $this->logger->info('Supervisor is shutting down'),
             fn() => $this->logger->warning('Some daemons have not been stopped, kill forced'),
         );
+
+        $this->apiServer?->stop();
+        $this->apiServer = null;
 
         return $stopPromise;
     }

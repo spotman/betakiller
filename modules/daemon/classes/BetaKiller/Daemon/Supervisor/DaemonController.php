@@ -28,6 +28,16 @@ use Symfony\Component\Workflow\Workflow;
 use Symfony\Component\Workflow\WorkflowInterface;
 use Throwable;
 
+use function microtime;
+use function preg_match;
+use function preg_split;
+use function file_get_contents;
+use function max;
+use function round;
+use function strrpos;
+use function substr;
+use function trim;
+
 use function in_array;
 use function React\Promise\all;
 use function React\Promise\reject;
@@ -62,6 +72,9 @@ final class DaemonController
      * @var TimerInterface[]
      */
     private array $systemTimers = [];
+
+    /** @var array<int, array{cpu_ticks: int, sampled_at: float}> */
+    private array $processMetricSamples = [];
 
     /**
      * DaemonController constructor.
@@ -286,6 +299,80 @@ final class DaemonController
 
         // Sync restart
         return $this->restartDaemon($unit, false);
+    }
+
+    /**
+     * Return the configured daemons and their current supervisor state.
+     *
+     * @return array<string, array{name: string, status: string, pid: int|null, failures: int, memory_bytes: int|null, cpu_percent: float|null}>
+     * @throws \BetaKiller\Daemon\DaemonException
+     */
+    public function getStatus(): array
+    {
+        $result = [];
+
+        foreach ($this->getDefinedDaemons() as $name) {
+            $unit = $this->registry->has($name)
+                ? $this->registry->get($name)
+                : null;
+
+            $pid = $unit?->hasProcess() ? $unit->getProcess()->getPid() : null;
+            [$memoryBytes, $cpuPercent] = $pid ? $this->readProcessMetrics($pid) : [null, null];
+
+            $result[$name] = [
+                'name'     => $name,
+                'status'   => $unit?->getStatus() ?? 'missing',
+                'pid'      => $pid,
+                'failures' => $unit?->getFailureCounter() ?? 0,
+                'memory_bytes' => $memoryBytes,
+                'cpu_percent'  => $cpuPercent,
+            ];
+        }
+
+        return $result;
+    }
+
+    /** @return array{0: int|null, 1: float|null} */
+    private function readProcessMetrics(int $pid): array
+    {
+        $stat = @file_get_contents('/proc/'.$pid.'/stat');
+        $status = @file_get_contents('/proc/'.$pid.'/status');
+
+        if ($stat === false || $status === false) {
+            unset($this->processMetricSamples[$pid]);
+
+            return [null, null];
+        }
+
+        // The command name in /proc/PID/stat is parenthesized and may contain spaces.
+        $statEnd = strrpos($stat, ')');
+        if ($statEnd === false) {
+            return [null, null];
+        }
+
+        $statFields = preg_split('/\\s+/', trim(substr($stat, $statEnd + 1)));
+        if (!isset($statFields[11], $statFields[12])) {
+            return [null, null];
+        }
+
+        $cpuTicks = (int)$statFields[11] + (int)$statFields[12];
+        $memoryBytes = null;
+        if (preg_match('/^VmRSS:\s+(\\d+)\\s+kB/m', $status, $matches)) {
+            $memoryBytes = (int)$matches[1] * 1024;
+        }
+
+        $now = microtime(true);
+        $previous = $this->processMetricSamples[$pid] ?? null;
+        $this->processMetricSamples[$pid] = ['cpu_ticks' => $cpuTicks, 'sampled_at' => $now];
+
+        if ($previous === null || $now <= $previous['sampled_at']) {
+            return [$memoryBytes, null];
+        }
+
+        $clockTicks = 100; // Linux USER_HZ, used by /proc/PID/stat
+        $cpuPercent = max(0, $cpuTicks - $previous['cpu_ticks']) / $clockTicks / ($now - $previous['sampled_at']) * 100;
+
+        return [$memoryBytes, round($cpuPercent, 1)];
     }
 
     public function restartStopped(): PromiseInterface
