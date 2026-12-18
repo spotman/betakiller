@@ -17,9 +17,9 @@ use Psr\Http\Message\ServerRequestInterface;
 class CookieHelper
 {
     /**
-     * @var string
+     * @var string|null
      */
-    private string $domain;
+    private ?string $domain = null;
 
     /**
      * @var string
@@ -53,7 +53,9 @@ class CookieHelper
             $this->secureOnly = true;
         }
 
-        $this->domain = $appConfig->getBaseUri()->getHost();
+        if ($appConfig->isCookieDomainBindingEnabled()) {
+            $this->domain = $appConfig->getBaseUri()->getHost();
+        }
     }
 
     public static function has(ServerRequestInterface $request, string $name): bool
@@ -79,11 +81,15 @@ class CookieHelper
         // No domain defined => lock cookies to current domain only
         $cookie = SetCookie::create($name, $value)
             ->withExpires($expiresAt)
-            ->withDomain($this->domain)
             ->withPath($this->path)
             ->withSecure($this->secureOnly)
             ->withHttpOnly($this->httpOnly)
             ->withSameSite($sameSite ?? SameSite::fromString($this->sameSite));
+
+        // Add optional domain binding
+        if ($this->domain) {
+            $cookie = $cookie->withDomain($this->domain);
+        }
 
         return FigResponseCookies::set($response, $cookie);
     }

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use BetaKiller\Config\WebConfig;
+use BetaKiller\Middleware\ClearDuplicateCookiesMiddleware;
 use BetaKiller\Middleware\CustomErrorPageMiddleware;
 use BetaKiller\Middleware\DebugMiddleware;
 use BetaKiller\Middleware\I18nMiddleware;
@@ -77,10 +78,22 @@ return [
             UserMiddleware::class,
             UrlElementDispatchMiddleware::class,
         ],
+
+        // No dependencies
+        ClearDuplicateCookiesMiddleware::class => [],
+
+        SessionMiddleware::class => [
+            ClearDuplicateCookiesMiddleware::class,
+        ],
+
+        I18nMiddleware::class => [
+            ClearDuplicateCookiesMiddleware::class,
+        ],
     ],
 
     // Common pipe
     WebConfig::KEY_PIPE              => [
+        ClearDuplicateCookiesMiddleware::class,
         DebugMiddleware::class,
         UserLanguageMiddleware::class,
         FlashMessageMiddleware::class,

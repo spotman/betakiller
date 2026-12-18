@@ -9,16 +9,17 @@ use Psr\Http\Message\UriInterface;
 
 class AppConfig extends AbstractConfig implements AppConfigInterface
 {
-    public const PATH_NAMESPACE                   = ['namespace'];
-    public const PATH_BASE_URL                    = ['url', 'base'];
-    public const PATH_IS_TRAILING_SLASH_ENABLED   = ['url', 'is_trailing_slash_enabled'];
-    public const PATH_IS_REDIRECT_MISSING_ENABLED = ['url', 'is_redirect_missing_enabled'];
-    public const PATH_CIRCULAR_LINK_HREF          = ['url', 'circular_link_href'];
-    public const PATH_SUPPORT_URL                 = ['url', 'support'];
-    public const PATH_QUERY_IGNORED               = ['url', 'query', 'ignored'];
-    public const PATH_RAW_PARAMETERS              = ['url', 'parameters'];
-    public const PATH_PAGE_CACHE_PATH             = ['cache', 'page', 'path'];
-    public const PATH_PAGE_CACHE_ENABLED          = ['cache', 'page', 'enabled'];
+    public const PATH_NAMESPACE                        = ['namespace'];
+    public const PATH_BASE_URL                         = ['url', 'base'];
+    public const PATH_IS_TRAILING_SLASH_ENABLED        = ['url', 'is_trailing_slash_enabled'];
+    public const PATH_IS_REDIRECT_MISSING_ENABLED      = ['url', 'is_redirect_missing_enabled'];
+    public const PATH_CIRCULAR_LINK_HREF               = ['url', 'circular_link_href'];
+    public const PATH_SUPPORT_URL                      = ['url', 'support'];
+    public const PATH_QUERY_IGNORED                    = ['url', 'query', 'ignored'];
+    public const PATH_RAW_PARAMETERS                   = ['url', 'parameters'];
+    public const PATH_IS_COOKIE_DOMAIN_BINDING_ENABLED = ['cookie', 'is_domain_binding_enabled'];
+    public const PATH_PAGE_CACHE_PATH                  = ['cache', 'page', 'path'];
+    public const PATH_PAGE_CACHE_ENABLED               = ['cache', 'page', 'enabled'];
 
     /**
      * @var \Psr\Http\Message\UriFactoryInterface
@@ -90,6 +91,11 @@ class AppConfig extends AbstractConfig implements AppConfigInterface
     public function isRedirectMissingEnabled(): bool
     {
         return $this->getBool(self::PATH_IS_REDIRECT_MISSING_ENABLED);
+    }
+
+    public function isCookieDomainBindingEnabled(): bool
+    {
+        return $this->getBool(self::PATH_IS_COOKIE_DOMAIN_BINDING_ENABLED);
     }
 
     public function getRawUrlParameters(): array

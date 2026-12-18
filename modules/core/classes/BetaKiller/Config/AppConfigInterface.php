@@ -42,6 +42,14 @@ interface AppConfigInterface
     public function isRedirectMissingEnabled(): bool;
 
     /**
+     * Returns true if HTTP cookie must be bound to app domain
+     * Use with caution because enabling this will lead to cookie leakage to subdomains
+     *
+     * @return bool
+     */
+    public function isCookieDomainBindingEnabled(): bool;
+
+    /**
      * @return string
      */
     public function getCircularLinkHref(): string;
