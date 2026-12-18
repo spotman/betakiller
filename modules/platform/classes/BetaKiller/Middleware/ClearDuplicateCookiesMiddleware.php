@@ -28,8 +28,10 @@ final readonly class ClearDuplicateCookiesMiddleware implements MiddlewareInterf
             $response = ResponseHelper::temporaryRedirect((string)$request->getUri(), 'duplicate-cookies');
 
             foreach ($duplicateCookies as $cookieName) {
-                $response = $this->removeDuplicateCookie($response, $cookieName, true);
-                $response = $this->removeDuplicateCookie($response, $cookieName, false);
+                $response = $this->removeDuplicateCookie($response, $cookieName, true, true);
+                $response = $this->removeDuplicateCookie($response, $cookieName, false, true);
+                $response = $this->removeDuplicateCookie($response, $cookieName, true, false);
+                $response = $this->removeDuplicateCookie($response, $cookieName, false, false);
             }
 
             return $response;
@@ -56,14 +58,14 @@ final readonly class ClearDuplicateCookiesMiddleware implements MiddlewareInterf
         return array_keys(array_filter($counts, fn($count) => $count > 1));
     }
 
-    private function removeDuplicateCookie(ResponseInterface $response, string $cookieName, bool $withDomain): ResponseInterface
+    private function removeDuplicateCookie(ResponseInterface $response, string $cookieName, bool $withDomain, bool $httpOnly): ResponseInterface
     {
         // No domain defined => lock cookies to current domain only
         $cookie = SetCookie::create($cookieName)
             ->withExpires(new \DateTimeImmutable('- 1 year'))
             ->withPath('/')
-            ->withSecure(true)
-            ->withHttpOnly(true)
+            ->withSecure()
+            ->withHttpOnly($httpOnly)
             ->withSameSite(SameSite::lax());
 
         if ($withDomain) {
