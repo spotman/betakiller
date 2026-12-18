@@ -6,9 +6,10 @@ namespace BetaKiller\Middleware;
 
 use BetaKiller\Config\AppConfigInterface;
 use BetaKiller\Helper\ResponseHelper;
-use Dflydev\FigCookies\FigResponseCookies;
+use DateTimeImmutable;
 use Dflydev\FigCookies\Modifier\SameSite;
 use Dflydev\FigCookies\SetCookie;
+use Dflydev\FigCookies\SetCookies;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
@@ -28,10 +29,8 @@ final readonly class ClearDuplicateCookiesMiddleware implements MiddlewareInterf
             $response = ResponseHelper::temporaryRedirect((string)$request->getUri(), 'duplicate-cookies');
 
             foreach ($duplicateCookies as $cookieName) {
-                $response = $this->removeDuplicateCookie($response, $cookieName, true, true);
-                $response = $this->removeDuplicateCookie($response, $cookieName, false, true);
-                $response = $this->removeDuplicateCookie($response, $cookieName, true, false);
-                $response = $this->removeDuplicateCookie($response, $cookieName, false, false);
+                $response = $this->removeDuplicateCookie($response, $cookieName, true);
+                $response = $this->removeDuplicateCookie($response, $cookieName, false);
             }
 
             return $response;
@@ -58,20 +57,21 @@ final readonly class ClearDuplicateCookiesMiddleware implements MiddlewareInterf
         return array_keys(array_filter($counts, fn($count) => $count > 1));
     }
 
-    private function removeDuplicateCookie(ResponseInterface $response, string $cookieName, bool $withDomain, bool $httpOnly): ResponseInterface
+    private function removeDuplicateCookie(ResponseInterface $response, string $cookieName, bool $httpOnly): ResponseInterface
     {
         // No domain defined => lock cookies to current domain only
         $cookie = SetCookie::create($cookieName)
-            ->withExpires(new \DateTimeImmutable('- 1 year'))
+            ->withExpires(new DateTimeImmutable('- 1 year'))
             ->withPath('/')
             ->withSecure()
             ->withHttpOnly($httpOnly)
             ->withSameSite(SameSite::lax());
 
-        if ($withDomain) {
+        if (!$this->appConfig->isCookieDomainBindingEnabled()) {
             $cookie = $cookie->withDomain($this->appConfig->getBaseUri()->getHost());
         }
 
-        return FigResponseCookies::set($response, $cookie);
+        // Add another header line to produce multiple entries
+        return $response->withAddedHeader(SetCookies::SET_COOKIE_HEADER, (string)$cookie);
     }
 }
