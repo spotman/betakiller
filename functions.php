@@ -149,6 +149,22 @@ if (!function_exists('bootstrapKohana')) {
          */
         Kohana::$config->attach(new Config_File('config/environments/'.strtolower($envMode)));
 
+        initKohanaCore();
+
+        /**
+         * Enable modules. Modules are referenced by a relative or absolute path.
+         */
+        $coreModules = Kohana::$config->load('modules')->as_array();
+
+        Kohana::modules($coreModules);
+
+        StartupProfiler::getInstance()->stop($p);
+    }
+}
+
+if (!function_exists('initKohanaCore')) {
+    function initKohanaCore(): void
+    {
         /**
          * Initialize Kohana, setting the default options.
          *
@@ -167,15 +183,6 @@ if (!function_exists('bootstrapKohana')) {
         $initConfig = Kohana::$config->load('init')->as_array();
 
         Kohana::init($initConfig);
-
-        /**
-         * Enable modules. Modules are referenced by a relative or absolute path.
-         */
-        $coreModules = Kohana::$config->load('modules')->as_array();
-
-        Kohana::modules($coreModules);
-
-        StartupProfiler::getInstance()->stop($p);
     }
 }
 
@@ -316,7 +323,7 @@ if (!function_exists('prependKohanaPath')) {
         $path = rtrim($path, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
 
         $reflection = new \ReflectionProperty(Kohana::class, '_paths');
-        $reflection->setAccessible(true);
+        //$reflection->setAccessible(true);
 
         $paths = $reflection->getValue();
 
@@ -399,12 +406,22 @@ if (!function_exists('includeComposerAutoloader')) {
 if (!function_exists('patchKohana')) {
     function patchKohana(): void
     {
-        // Drop cache because of init file
-        // Inject fake config reader for resetting config groups cache (add last so no performance impact produced)
-        Kohana::$config->attach(new FakeConfigReader(), false);
+        // Reset Kohana::$_init flag to be able to initialize it again for the app-related config
+        $reflection = new \ReflectionProperty(Kohana::class, '_init');
+        //$reflection->setAccessible(true);
+        $reflection->setValue(null, false);
 
-        // Reload site-related config (cache directory, profiling, errors, etc)
-        Kohana::$config->load('init')->as_array();
+        // Reset cached config groups
+        // Drop cache because of init file
+        $reflection = new \ReflectionProperty(Kohana::$config, '_groups');
+        //$reflection->setAccessible(true);
+        $reflection->setValue(Kohana::$config, []);
+
+        // Close buffering opened by previous Kohana::init() call
+        ob_end_clean();
+
+        // Reload site-related config (cache directory, profiling, errors, caching, etc)
+        initKohanaCore();
     }
 }
 

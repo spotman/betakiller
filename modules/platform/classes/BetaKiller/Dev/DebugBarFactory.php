@@ -49,7 +49,8 @@ readonly class DebugBarFactory implements DebugBarFactoryInterface
                 $debugBar
                     ->addCollector(new MemoryCollector())
                     ->addCollector(new DebugBarTwigDataCollector($this->twigEnv))
-                    ->addCollector(new MonologCollector($this->logger->getMonologInstance()));
+                    ->addCollector(new MonologCollector($this->logger->getMonologInstance()))
+                    ->addCollector(new DebugBarKohanaConfigCollector());
             }
         }
 
